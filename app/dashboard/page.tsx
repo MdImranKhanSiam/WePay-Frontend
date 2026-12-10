@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
+const API = process.env.NEXT_PUBLIC_API_URL;
 
 type User = { id: number; email: string; fullName: string; role: 'OWNER' | 'ADMIN' | 'MERCHANT' };
 type SocketStatus = 'connecting' | 'connected' | 'refused' | 'disconnected';

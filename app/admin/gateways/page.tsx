@@ -1,46 +1,27 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-
-const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
-
-type Gateway = {
-  id: number;
-  code: string;
-  name: string;
-  logoUrl: string | null;
-  currency: string;
-  status: 'ACTIVE' | 'DISABLED';
-};
-
-type Access = 'loading' | 'ok' | 'login' | 'forbidden' | 'offline';
-
-// small fetch wrapper: always sends the session cookie, never throws, returns status + JSON
-async function api<T>(path: string, method = 'GET', body?: unknown) {
-  try {
-    const res = await fetch(`${API}${path}`, {
-      method,
-      credentials: 'include',
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const data = (await res.json().catch(() => ({}))) as T & { message?: string };
-    return { ok: res.ok, status: res.status, data };
-  } catch {
-    return { ok: false, status: 0, data: { message: "Can't reach the server. Is the backend running?" } as T & { message?: string } };
-  }
-}
+import { RequireRole } from '@/components/require-role';
+import { api } from '@/lib/api';
+import type { Gateway } from '@/lib/types';
 
 export default function GatewaysPage() {
+  return (
+    <RequireRole roles={['OWNER', 'ADMIN']}>
+      <GatewaysManager />
+    </RequireRole>
+  );
+}
+
+function GatewaysManager() {
   const [gateways, setGateways] = useState<Gateway[]>([]);
-  const [access, setAccess] = useState<Access>('loading');
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState<number | null>(null);
 
@@ -51,19 +32,16 @@ export default function GatewaysPage() {
   const [logoUrl, setLogoUrl] = useState('');
   const [adding, setAdding] = useState(false);
 
-  // inline edit (one row at a time)
+  // inline edit, one row at a time
   const [editId, setEditId] = useState<number | null>(null);
   const [editName, setEditName] = useState('');
   const [editLogo, setEditLogo] = useState('');
 
   useEffect(() => {
-    api<{ gateways: Gateway[] }>('/admin/gateways').then(({ ok, status, data }) => {
-      if (status === 0) return setAccess('offline');
-      if (status === 401) return setAccess('login');
-      if (status === 403) return setAccess('forbidden');
-      if (!ok) setError(data.message ?? 'Could not load gateways');
-      else setGateways(data.gateways);
-      setAccess('ok');
+    api.listGateways().then((result) => {
+      if (result.ok) setGateways(result.data.gateways);
+      else setError(result.message);
+      setLoading(false);
     });
   }, []);
 
@@ -81,16 +59,20 @@ export default function GatewaysPage() {
     }
 
     setAdding(true);
-    const { ok, data } = await api<{ gateway: Gateway }>('/admin/gateways', 'POST', {
+    const result = await api.createGateway({
       name: name.trim(),
       code: cleanCode,
       currency: currency.trim().toUpperCase(),
       logoUrl: logoUrl.trim() || null,
     });
     setAdding(false);
+    if (!result.ok) {
+      setError(result.message);
+      return;
+    }
 
-    if (!ok) return setError(data.message ?? 'Could not add the gateway');
-    setGateways((list) => [...list, data.gateway]);
+    const created = result.data.gateway;
+    setGateways((list) => [...list, created]);
     setName('');
     setCode('');
     setCurrency('BDT');
@@ -100,11 +82,15 @@ export default function GatewaysPage() {
   async function toggleStatus(gateway: Gateway) {
     setError('');
     setBusyId(gateway.id);
-    const status = gateway.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
-    const { ok, data } = await api<{ gateway: Gateway }>(`/admin/gateways/${gateway.id}`, 'PATCH', { status });
+    const result = await api.updateGateway(gateway.id, {
+      status: gateway.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE',
+    });
     setBusyId(null);
-    if (!ok) return setError(data.message ?? 'Could not change the status');
-    replaceGateway(data.gateway);
+    if (!result.ok) {
+      setError(result.message);
+      return;
+    }
+    replaceGateway(result.data.gateway);
   }
 
   function startEdit(gateway: Gateway) {
@@ -115,43 +101,34 @@ export default function GatewaysPage() {
 
   async function saveEdit(gateway: Gateway) {
     setError('');
-    if (!editName.trim()) return setError('Name is required');
+    if (!editName.trim()) {
+      setError('Name is required');
+      return;
+    }
+
     setBusyId(gateway.id);
-    const { ok, data } = await api<{ gateway: Gateway }>(`/admin/gateways/${gateway.id}`, 'PATCH', {
+    const result = await api.updateGateway(gateway.id, {
       name: editName.trim(),
       logoUrl: editLogo.trim() || null,
     });
     setBusyId(null);
-    if (!ok) return setError(data.message ?? 'Could not save the gateway');
-    replaceGateway(data.gateway);
+    if (!result.ok) {
+      setError(result.message);
+      return;
+    }
+    replaceGateway(result.data.gateway);
     setEditId(null);
   }
 
-  if (access === 'loading') return <main className="p-6 text-sm text-muted-foreground">Loading…</main>;
-  if (access !== 'ok') {
-    const messages = {
-      login: "You're not logged in.",
-      forbidden: 'Only Owner and Admin accounts can manage gateways.',
-      offline: "Can't reach the server. Is the backend running?",
-    };
-    return (
-      <main className="mx-auto max-w-md space-y-3 p-6">
-                <p className="text-sm">{messages[access]}</p>
-        <Link href={access === 'login' ? '/login' : '/dashboard'} className={buttonVariants({ variant: 'outline' })}>
-          {access === 'login' ? 'Go to login' : 'Back to dashboard'}
-        </Link>
-      </main>
-    );
+  if (loading) {
+    return <p className="text-sm text-muted-foreground">Loading gateways…</p>;
   }
 
   const sorted = [...gateways].sort((a, b) => a.id - b.id);
 
   return (
-    <main className="mx-auto max-w-4xl space-y-4 p-6">
-      <div className="flex items-center justify-between">
-                <h1 className="text-2xl font-semibold">Payment gateways</h1>
-        <Link href="/dashboard" className={buttonVariants({ variant: 'ghost' })}>Dashboard</Link>
-      </div>
+    <div className="space-y-4">
+      <h1 className="text-2xl font-semibold">Payment gateways</h1>
 
       {error && <p className="text-sm text-destructive">{error}</p>}
 
@@ -167,7 +144,7 @@ export default function GatewaysPage() {
               <Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="bKash" />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="code">Code (can't be changed later)</Label>
+              <Label htmlFor="code">Code (can&apos;t be changed later)</Label>
               <Input id="code" value={code} onChange={(e) => setCode(e.target.value)} placeholder="bkash" />
             </div>
             <div className="space-y-2">
@@ -257,6 +234,6 @@ export default function GatewaysPage() {
           </Table>
         </CardContent>
       </Card>
-    </main>
+    </div>
   );
 }
